@@ -1,68 +1,146 @@
 import { describe, expect, it } from 'vitest';
-import worker from '../src/index';
-import { website } from '../src/website';
+import worker, { type Env } from '../src/index';
+import { modules, exampleRoutes } from '../src/catalog';
+import { homePage } from '../src/website';
 
-const env = {} as any;
-const ctx = { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext;
-async function get(path:string, headers?:HeadersInit) { return worker.fetch(new Request(`https://wtfaas.dev${path}`, { headers }), env, ctx); }
+const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+const get = (path: string, init: RequestInit = {}, env: Env = {}) => worker.fetch(new Request(`https://wtfaas.dev${path}`, init), env, ctx);
+const json = async (path: string) => await (await get(path)).json() as Record<string, any>;
+const HTML = { headers: { Accept: 'text/html' } };
+const TEXT = { headers: { Accept: 'text/plain' } };
 
-describe('WTFaaS API', () => {
-  it('resolves corpus aliases to the same seeded category', async () => {
-    const canonical = await get('/ack/received?seed=contribution');
-    const alias = await get('/ack/receipt?seed=contribution');
-    expect(await canonical.text()).toBe(await alias.text());
+describe('routes', () => {
+  it('resolves corpus aliases to the same seeded reply', async () => {
+    expect(await json('/ack/receipt?seed=x')).toEqual(await json('/ack/received?seed=x'));
   });
-  it('samples a live, random endpoint into the homepage hero', async () => {
-    const bodies = new Set<string>();
-    for (let i = 0; i < 20; i++) {
-      const r = await get('/', { Accept: 'text/html' });
-      const body = await r.text();
-      const path = /curl https:\/\/wtfaas\.dev(\/[^<]*)<br>/.exec(body)?.[1];
-      expect(path).toBeTruthy();
-      // Confirm the hero didn't just template the path — it ran the request for real.
-      const live = await get(path! + (path!.includes('?') ? '&' : '?') + 'format=json');
-      const expected = JSON.stringify(await live.json(), null, 2).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/\n/g, '<br>');
-      expect(body).toContain(expected.slice(0, 40));
-      bodies.add(path!);
+  it('explains HTTP errors', async () => {
+    expect(await json('/wtf/http/502')).toMatchObject({ code: 502, name: 'Bad Gateway' });
+  });
+  it('accepts wtf lookups without the kind', async () => {
+    expect(await json('/wtf/502?seed=x')).toEqual(await json('/wtf/http/502?seed=x'));
+    expect(await json('/wtf/econnreset?seed=x')).toEqual(await json('/wtf/error/ECONNRESET?seed=x'));
+    expect(await json('/wtf/cors?seed=x')).toEqual(await json('/wtf/acronym/cors?seed=x'));
+  });
+  it('is deterministic with a seed', async () => {
+    expect(await json('/excuse/deploy?seed=repeat')).toEqual(await json('/excuse/deploy?seed=repeat'));
+  });
+  it.each([
+    ['/nope', 404, 'UNKNOWN_MODULE'],
+    ['/blame/printer', 404, 'UNKNOWN_CATEGORY'],
+    ['/wtf/http', 404, 'UNKNOWN_CODE'],
+    ['/wtf/error', 404, 'UNKNOWN_TERM'],
+    ['/eta/software?estimate=tomorrow', 400, 'INVALID_DURATION'],
+    ['/decide?choices=one', 400, 'INVALID_CHOICES'],
+    ['/decide?choices=a%E2%80%AE,b', 400, 'INVALID_INPUT'],
+    ['/placeholder/users?count=26', 400, 'INVALID_COUNT'],
+    [`/ack/done?seed=${'x'.repeat(129)}`, 400, 'INVALID_INPUT'],
+    ['/%E0%A4%A', 400, 'INVALID_INPUT'],
+    ['/ack/received?format=xml', 406, 'INVALID_FORMAT'],
+  ])('%s fails with %i %s', async (path, status, code) => {
+    const response = await get(path);
+    expect(response.status).toBe(status);
+    expect((await response.json() as any).error.code).toBe(code);
+  });
+  it('never treats built-in object keys as categories', async () => {
+    for (const key of ['constructor', 'toString', '__proto__']) {
+      for (const path of [`/${key}`, `/ack/${key}`, `/wtf/http/${key}`, `/wtf/${key}`, `/eta/${key}`, `/placeholder/${key}`]) {
+        expect([path, (await get(path)).status]).toEqual([path, 404]);
+      }
     }
-    // Different endpoint across enough reloads, not one path templated in forever.
-    expect(bodies.size).toBeGreaterThan(1);
   });
-  it('serves the homepage as a document, not escaped source', async () => { const r=await get('/',{Accept:'text/html'}); const body=await r.text(); expect(r.headers.get('content-type')).toContain('text/html'); expect(body).toContain('<main>'); expect(body).not.toContain('&lt;html'); });
-  it('explains HTTP errors', async () => { const r=await get('/wtf/http/502'); expect(r.status).toBe(200); expect(((await r.json()) as {name:string}).name).toBe('Bad Gateway'); });
-  it('negotiates text and supports HEAD', async () => {
-    const path='/ack/received?seed=negotiation';
-    const json=await (await get(path)).json() as { message: string };
-    const text=await get(path,{Accept:'text/plain'});
-    expect(text.headers.get('content-type')).toContain('text/plain');
-    expect(await text.text()).toBe(json.message);
-    const head=await worker.fetch(new Request('https://wtfaas.dev'+path,{method:'HEAD'}),env,ctx);
-    expect(await head.text()).toBe('');
+  it('suggests only values that work', async () => {
+    for (const path of ['/wtf/nope', '/ack/nope', '/eta/nope', '/placeholder/nope']) {
+      const { suggestions } = (await json(path)).error;
+      expect(suggestions.length).toBeGreaterThan(5);
+      for (const value of suggestions) expect([value, (await get(path.replace('nope', value))).status]).toEqual([value, 200]);
+    }
   });
-  it('is deterministic with a seed', async () => { const [a,b]=await Promise.all([get('/excuse/deploy?seed=repeat'),get('/excuse/deploy?seed=repeat')]); expect(await a.text()).toBe(await b.text()); });
-  it('validates unknown and malformed values', async () => { expect((await get('/blame/printer')).status).toBe(404); expect((await get('/eta/software?estimate=tomorrow')).status).toBe(400); expect((await get('/decide?choices=one')).status).toBe(400); });
-  it('escapes supplied input in HTML', async () => { const r=await get('/decide?choices=%3Cscript%3Ealert(1)%3C%2Fscript%3E,okay&format=html'); expect(await r.text()).not.toContain('<script>alert'); });
-  it('documents only wtf lookups that actually resolve', async () => {
-    const links = [...website({ path: '/wtf/http/502', body: '{}' }).matchAll(/class="chip" href="([^"]+)"/g)].map(m => m[1]);
-    expect(links.length).toBeGreaterThan(20);
+  it('describes itself at the root', async () => {
+    const index = await json('/');
+    expect(index.try).toHaveLength(modules.length);
+  });
+});
+
+describe('HTTP behaviour', () => {
+  it('negotiates plain text and supports HEAD', async () => {
+    const response = await get('/ack/received?seed=n', TEXT);
+    expect(response.headers.get('content-type')).toContain('text/plain');
+    expect(await response.text()).toBe((await json('/ack/received?seed=n')).message);
+    expect(await (await get('/ack/received', { method: 'HEAD' })).text()).toBe('');
+  });
+  it('keeps plain-text errors readable', async () => {
+    expect(await (await get('/ack/nope', TEXT)).text()).toMatch(/^Unknown ack category: nope\nTry: approved, /);
+  });
+  it('caches seeded answers only', async () => {
+    const cache = async (path: string) => (await get(path)).headers.get('cache-control');
+    expect(await cache('/ack/done?seed=x')).toContain('max-age=86400');
+    expect(await cache('/ack/done')).toBe('no-store');
+    expect(await cache('/ack/nope?seed=x')).toBe('no-store');
+    expect((await get('/ack/done?seed=x')).headers.get('vary')).toBe('Accept');
+  });
+  it('rejects writes and answers preflight', async () => {
+    expect((await get('/health', { method: 'POST' })).status).toBe(405);
+    expect((await get('/health', { method: 'OPTIONS' })).status).toBe(204);
+  });
+  it('enforces the rate limit once a KV binding exists', async () => {
+    const store = new Map<string, string>();
+    const RATE_LIMIT_KV = { get: async (key: string) => store.get(key) ?? null, put: async (key: string, value: string) => { store.set(key, value); } } as unknown as KVNamespace;
+    const env = { RATE_LIMIT: '1', API_KEYS: 'secret', RATE_LIMIT_KV };
+    const first = await get('/ack/done', {}, env);
+    expect([first.status, first.headers.get('ratelimit-remaining')]).toEqual([200, '0']);
+    const second = await get('/ack/done', {}, env);
+    expect(second.status).toBe(429);
+    expect(second.headers.get('access-control-allow-origin')).toBe('*');
+    expect(Number(second.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect((await get('/ack/done', { headers: { 'X-API-Key': 'secret' } }, env)).status).toBe(200);
+  });
+});
+
+describe('OpenAPI', () => {
+  it('documents paths that resolve, with every path parameter declared', async () => {
+    const { paths } = await json('/openapi.json');
+    for (const [template, { get: operation }] of Object.entries<any>(paths)) {
+      const inPath = operation.parameters.filter((parameter: any) => parameter.in === 'path');
+      expect(inPath.map((parameter: any) => `{${parameter.name}}`)).toEqual(template.match(/\{\w+\}/g) ?? []);
+      let path = template;
+      for (const { name, schema } of inPath) path = path.replace(`{${name}}`, schema.enum[0]);
+      if (path === '/decide') path += '?choices=a,b';
+      expect([path, (await get(path)).status]).toEqual([path, 200]);
+    }
+  });
+});
+
+describe('pages', () => {
+  const page = homePage('/ack/received', { module: 'ack', message: '<b>hi</b>' });
+
+  it('opens the homepage on a real answer that varies', async () => {
+    const paths = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      const body = await (await get('/', HTML)).text();
+      expect(body).toMatch(/id="answer"[^>]*>[^<]+</);
+      paths.add(/id="path"[^>]*value="([^"]+)"/.exec(body)![1]);
+    }
+    expect(paths.size).toBeGreaterThan(1);
+    for (const path of paths) expect(Object.values(exampleRoutes)).toContain(path);
+  });
+  it('links only to requests that work', async () => {
+    const links = [...page.matchAll(/data-run="([^"]+)"/g)].map(match => match[1]);
+    expect(links.length).toBeGreaterThan(100);
     for (const link of links) expect([link, (await get(link)).status]).toEqual([link, 200]);
   });
-  it('wires every explorer tab to a panel and a working example', async () => {
-    const page = website({ path: '/wtf/http/502', body: '{}' });
-    const tabs = [...page.matchAll(/id="t-([a-z]+)" data-run="([^"]+)"/g)];
-    expect(tabs).toHaveLength(9);
-    for (const [, id, run] of tabs) {
-      expect(page).toContain(`id="p-${id}"`);
-      expect(page).toContain(`#t-${id}:checked~.panes #p-${id}`);
-      expect([run, (await get(run)).status]).toEqual([run, 200]);
+  it('documents every module', () => {
+    for (const id of modules) expect(page).toContain(`class="module" data-module="${id}"`);
+  });
+  it('escapes everything it did not write', async () => {
+    expect(page).not.toContain('<b>hi</b>');
+    for (const path of ['/decide?choices=%3Cscript%3Ealert(1)%3C%2Fscript%3E,%3Cscript%3Ealert(1)%3C%2Fscript%3E&format=html', '/%3Cscript%3Ealert(1)', "/ack/'%22%3E%3Cscript%3E"]) {
+      expect(await (await get(path, HTML)).text()).not.toContain('<script>');
     }
   });
-  it('ships a homepage script that parses', () => {
-    const page = website({ path: '/wtf/http/502', body: '{}' });
-    const script = page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>'));
-    // A template literal drops unknown escapes, so a regex written into one can arrive broken.
-    expect(() => new Function(script)).not.toThrow();
-    expect(script).toContain('preventDefault');
+  it('shows an API path opened in a browser as a readable page', async () => {
+    const response = await get('/wtf/http/404', HTML);
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await response.text()).toContain('href="/wtf/http/404?format=json"');
+    expect((await get('/ack/nope', HTML)).status).toBe(404);
   });
-  it('has discovery endpoints and method policy', async () => { expect((await get('/modules')).status).toBe(200); expect((await get('/openapi.json')).status).toBe(200); expect((await get('/health')).status).toBe(200); const r=await worker.fetch(new Request('https://wtfaas.dev/health',{method:'POST'}),env,ctx); expect(r.status).toBe(405); });
 });
