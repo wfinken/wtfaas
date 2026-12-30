@@ -1,159 +1,149 @@
-import { corpus, categoryMetadata } from './generated/corpus';
-import { HTTP, TERMS, ERRORS } from './wtf-data';
-import { etaCategories, placeholderCategories, placeholderKinds, placeholderDefaultKinds, exampleRoutes } from './catalog';
+// The two HTML pages. Their stylesheet, script, and font are plain files in public/.
+import { replyCount, categoryCount } from './api';
+import { ORIGIN, modules, exampleRoutes } from './catalog';
+import { docs, type Link } from './docs';
+import { ApiError } from './errors';
 
-// CORS/DNS/TLS are re-exported into ERRORS from TERMS; list each of them once, under acronyms.
-const errorCodes = Object.keys(ERRORS).filter(code => ERRORS[code] !== TERMS[code]);
-// Browsers send Accept: text/html, which renders only the one-line answer; the chips ask for the whole payload.
-const chip = (path:string, label:string, note='') => `<a class="chip" href="${path}${path.includes('?') ? '&' : '?'}format=json"><b>${label}</b>${note ? `<small>${note}</small>` : ''}</a>`;
-const meta = categoryMetadata as unknown as Record<string, Record<string, { name:string; aliases: readonly string[] }>>;
-// Aliases are otherwise invisible: nothing but the corpus file mentions that /ack/receipt works.
-const aliasNote = (collection:string, slug:string) => (meta[collection]?.[slug]?.aliases ?? []).map(alias => '/' + alias).join(' ');
-const listChips = (module:string, collection = module) => Object.keys(corpus[collection as keyof typeof corpus]).map(slug => chip(`/${module}/${slug}`, slug, aliasNote(collection, slug))).join('');
-const rows = (items:readonly (readonly [string,string])[]) => items.map(([term, note]) => `<dt>${term}</dt><dd>${note}</dd>`).join('');
+const REPO = 'https://github.com/wfinken/wtfaas';
+const TITLE = 'WTFaaS: What The Fuck as a Service';
+const DESCRIPTION = 'A tiny API for the sentence you were about to write by hand: errors explained, excuses, decisions, statuses, culprits, and ETAs.';
 
-type Doc = { id:string; hint:string; tagline:string; run:string; routes:readonly (readonly [string,string])[]; params:readonly (readonly [string,string])[]; fields:readonly (readonly [string,string])[]; groups:readonly (readonly [string,string])[] };
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+}
 
-const docs: readonly Doc[] = [
-  { id:'wtf', hint:'errors & jargon', run:exampleRoutes.wtf,
-    tagline:'Hand it an HTTP status, a system error code, or an acronym. It answers with one plain sentence plus the structured facts around it.',
-    routes:[['GET /wtf/http/:code',`the ${Object.keys(HTTP).length} statuses below, with likely causes and next checks`],['GET /wtf/error/:code','errno-style failures you find in a log'],['GET /wtf/acronym/:term','jargon lookup'],['GET /wtf/:term','shorthand for the acronym form, except for terms that collide with a lookup kind']],
-    params:[],
-    fields:[['type','Which lookup answered: <code>http</code>, <code>error</code>, or <code>acronym</code>.'],['name / term','The canonical identity, normalised. <code>/wtf/cors</code> and <code>/wtf/acronym/CORS</code> both come back as <code>CORS</code>.'],['expansion','Acronyms only. What the letters actually stand for.'],['meaning','The definition. Fixed text — it never varies between requests.'],['wtf','The plain-language line, and the only field the wording pool touches.'],['likely_causes','HTTP statuses only. The usual suspects behind that code.'],['try','HTTP statuses only. Concrete things to check next.'],['common_mistake','Acronyms only. The wrong assumption people keep making about it.']],
-    groups:[['http statuses', Object.entries(HTTP).map(([code, record]) => chip('/wtf/http/' + code, code, record.name)).join('')],['error codes', errorCodes.map(code => chip('/wtf/error/' + code, code)).join('')],['acronyms', Object.keys(TERMS).map(term => chip(`/wtf/${['http','error','acronym'].includes(term.toLowerCase()) ? 'acronym/' : ''}${term.toLowerCase()}`, term, TERMS[term].expansion)).join('')]] },
+/** The one line worth reading aloud. public/app.js has the same rule for answers it fetches. */
+export function headline(data: unknown): string {
+  const answer = data as Record<string, any>;
+  const item = Array.isArray(answer.data) ? answer.data[0] : answer.data;
+  return answer.message ?? answer.wtf ?? item?.headline ?? item?.title ?? item?.name ?? item?.subject ?? '';
+}
 
-  { id:'excuse', hint:'a way out', run:exampleRoutes.excuse,
-    tagline:'A reason you can send to a person, scaled to the situation. Nobody has to invent a family emergency.',
-    routes:[['GET /excuse/:category','one excuse from that scenario’s pool']],
-    params:[['tone','Echoed back as <code>tone</code> and shifts which wording you land on. Free text, 32 characters.']],
-    fields:[['excuse','The excuse. Also repeated as <code>message</code>, so the text format finds it.'],['plausibility','A fixed self-assessment, <code>0.78</code>. It is a joke, not a score.'],['follow_up_risk','Likewise fixed at <code>0.25</code>. The odds someone asks a second question.'],['tone','Whatever you passed, or <code>professional</code>.']],
-    groups:[['scenarios', listChips('excuse')]] },
+/** Long lines get smaller type. public/app.js uses the same limits. */
+const size = (line: string) => line.length > 90 ? 'long' : line.length > 48 ? 'medium' : 'short';
 
-  { id:'decide', hint:'pick for me', run:exampleRoutes.decide,
-    tagline:'Offload a small decision. It commits to an answer and says something about it, which is more than most meetings manage.',
-    routes:[['GET /decide?choices=a,b,c','picks one of your options'],['GET /decide/a/b/c','the same thing with the options in the path'],['GET /decide/yes-no','a binary answer with a confidence'],['GET /decide/coin','heads or tails']],
-    params:[['choices','Two to twenty comma-separated options, each at most 128 characters. Anything outside that returns <code>400 INVALID_CHOICES</code>.']],
-    fields:[['choice','The option it landed on. <code>/decide/yes-no</code> calls it <code>answer</code> instead.'],['index','Where that option sat in the list you sent.'],['choices','Your options, parsed and trimmed, so you can check what it actually read.'],['confidence','Yes/no answers only. Always <code>0.73</code>.'],['message','The decision phrased as a sentence.']],
-    groups:[['fixed decks', chip('/decide/yes-no','yes-no') + chip('/decide/coin','coin') + chip('/decide?choices=ship,wait,rollback','choices','your own list')]] },
+const withJson = (path: string) => `${path}${path.includes('?') ? '&' : '?'}format=json`;
 
-  { id:'status', hint:'what’s happening', run:exampleRoutes.status,
-    tagline:'A compact line for a status page, a channel topic, or a dashboard tile, with the machine-readable bits attached.',
-    routes:[['GET /status/:category','one status line, plus severity and state']],
-    params:[],
-    fields:[['message','The status sentence.'],['state','A normalised state. Mostly the category, except <code>broken → down</code> and <code>done → complete</code>.'],['severity','<code>5</code> for <code>broken</code>, <code>2</code> for everything else.'],['emoji','A glyph for the four categories that have one, otherwise <code>•</code>.']],
-    groups:[['categories', listChips('status')]] },
+const head = (title: string, extra = '') => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+${extra}</head>`;
 
-  { id:'ack', hint:'confirm receipt', run:exampleRoutes.ack,
-    tagline:'Ten shades of “got it”, so you can stop typing “noted” by hand.',
-    routes:[['GET /ack/:category','one acknowledgement']],
-    params:[],
-    fields:[['message','The acknowledgement.'],['acknowledged','<code>true</code> for every category except <code>rejected</code>.']],
-    groups:[['categories', listChips('ack')]] },
+const siteHeader = `<header>
+<a class="wordmark" href="/">WTFaaS</a>
+<nav aria-label="Site"><a href="/#modules">Modules</a><a href="/#use">Use it</a><a href="/#pricing">Pricing</a><a href="${REPO}">GitHub</a></nav>
+</header>`;
 
-  { id:'blame', hint:'name a culprit', run:exampleRoutes.blame,
-    tagline:'A plausible suspect and something to actually check. The only module that hands back a next step.',
-    routes:[['GET /blame/:category','a culprit and a diagnostic check'],['GET /blame','falls back to the <code>general</code> category']],
-    params:[],
-    fields:[['message','The theory, in a sentence.'],['culprit','The component being accused.'],['check','A real diagnostic step for that theory.'],['confidence','Always <code>0.74</code>. It is a bit, not telemetry.']],
-    groups:[['categories', listChips('blame')]] },
-
-  { id:'eta', hint:'estimates, honestly', run:exampleRoutes.eta,
-    tagline:'Take a stated duration and return what it tends to mean once the work starts.',
-    routes:[['GET /eta/:category?estimate=2d','normalises the estimate and inflates it by audience'],['GET /eta','falls back to <code>software</code> and <code>2d</code>']],
-    params:[['estimate','One duration: a number of up to four digits and a unit of <code>s</code>, <code>m</code>, <code>h</code>, <code>d</code>, or <code>w</code>. Anything else returns <code>400 INVALID_DURATION</code>.']],
-    fields:[['stated_eta','Your estimate, spelled out — “2 days”.'],['interpreted_eta','A range after the category’s inflation factor. <code>honest</code> is the one category that never inflates.'],['normalized_seconds','The estimate in seconds, for anything doing arithmetic.'],['input','The raw string you sent, echoed for logging.'],['message','The estimate as a sentence.']],
-    groups:[['audiences', etaCategories.map(category => chip('/eta/' + category, category, category === 'honest' ? 'no inflation' : '')).join('')]] },
-
-  { id:'reason', hint:'explain yourself', run:exampleRoutes.reason,
-    tagline:'The grown-up sibling of Excuse: a defensible reason for an action you have already taken.',
-    routes:[['GET /reason/:category','one reason for that action']],
-    params:[['tone','Echoed back as <code>tone</code> and shifts the wording. Defaults to <code>professional</code>.']],
-    fields:[['message','The reason.'],['tone','Whatever you passed, or <code>professional</code>.']],
-    groups:[['actions', listChips('reason')]] },
-
-  { id:'placeholder', hint:'fixture data', run:exampleRoutes.placeholder,
-    tagline:'Fictional content shaped like the real thing, for demos and tests. It reads as plausible copy instead of Latin.',
-    routes:[['GET /placeholder/:category','the category’s default shape'],['GET /placeholder/:category/:kind','a specific shape'],['GET /placeholder/:category?count=n','n items, 1 to 25']],
-    params:[['count','An integer from 1 to 25. Outside that returns <code>400 INVALID_COUNT</code>.'],['kind',`Path segment. One of ${placeholderKinds.map(kind => `<code>${kind}</code>`).join(', ')}. It decides the field names; the category decides the subject matter.`]],
-    fields:[['data','<strong>An object when <code>count</code> is 1, an array when it is more.</strong> Branch on that, not on the category.'],['kind','The shape that was used, including the default one when you did not ask for a kind.'],['category','Echoed so batched responses stay self-describing.']],
-    groups:[['categories', placeholderCategories.map(category => chip('/placeholder/' + category, category, placeholderDefaultKinds[category] ?? '')).join('')]] }
-] as const;
-
-// Nine radio inputs drive the panels, so the explorer still switches modules with JavaScript disabled.
-const tabCss = docs.map(({ id }) => `#t-${id}:checked~.rail label[for=t-${id}]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}#t-${id}:checked~.rail label[for=t-${id}] small{color:var(--accent-ink);opacity:.75}#t-${id}:focus-visible~.rail label[for=t-${id}]{outline:3px solid #f4af4a;outline-offset:-3px}#t-${id}:checked~.panes #p-${id}{display:grid}`).join('');
-
-function block(title:string, body:string) { return body ? `<div class="pblock"><h4>${title}</h4>${body}</div>` : ''; }
+const moduleRow = (id: (typeof modules)[number]) => {
+  const { about, notes, links } = docs[id];
+  const link = ({ path, label, note }: Link) => `<a data-run="${path}" href="${withJson(path).replace('&', '&amp;')}">${label}${note ? ` <small>${note}</small>` : ''}</a>`;
+  return `<section class="module" data-module="${id}" id="${id}">
+<div><h3>${id}</h3><p>${about}</p></div>
+<div>
+<div class="links">${links.map(link).join('')}</div>
+<dl>${notes.map(([term, text]) => `<div><dt>${term}</dt><dd>${text}</dd></div>`).join('')}</dl>
+</div>
+</section>`;
+};
 
 const tiers = [
-  { id:'free', name:'Free', price:'$0', was:'', unit:'forever', badge:'', note:'Everything the API does today, which is everything the API does.',
-    cta:'<a class="button primary" href="#modules">Start sending requests</a>',
-    features:['All 9 modules and 113 categories','2,260 curated replies, 20 per category','JSON, plain text, and HTML','Deterministic seeding with <code>?seed=</code>','Edge-cached seeded responses','OpenAPI schema and <code>/modules</code> catalogue','100 requests per hour, no account, no key','MIT licensed — fork it and self-host'] },
-  { id:'pro', name:'Pro', price:'$5', was:'$500', unit:'/month', badge:'Coming soon', note:'A price reduction of 99%, achieved by not having built it yet.',
-    cta:'<button type="button" disabled>Coming soon</button>',
-    features:['Unlimited requests','GraphQL access','99.99% uptime SLA','Priority edge routing','Custom reply corpora','Webhook delivery','Usage analytics','Support with a response time'] },
-  { id:'enterprise', name:'Enterprise', price:'Contact sales', was:'', unit:'', badge:'Coming soon', note:'For organisations that need a procurement process around an excuse generator.',
-    cta:'<button type="button" disabled>Contact sales</button>',
-    features:['SSO via SAML 2.0','OAuth 2.0 and OIDC','SCIM user provisioning','Role-based access control','Audit logs and data residency','Dedicated tenancy','Custom SLAs and security review','Named solutions architect'] }
-] as const;
+  { name: 'Free', price: '$0', note: 'The whole product.', features: [`${modules.length} modules, ${replyCount.toLocaleString('en-US')} replies`, 'JSON, plain text, and HTML', 'The same answer twice, with a seed', 'No account, no key'], button: '<a class="button" href="#top">Get an answer</a>' },
+  { name: 'Pro', price: '<s>$500</s> $5', note: '99% off, achieved by not having built it yet.', features: ['Unlimited requests', 'GraphQL access', '99.99% uptime SLA', 'Support with a response time'], button: '<button class="button" disabled>Coming soon</button>' },
+  { name: 'Enterprise', price: 'Contact sales', note: 'For teams that need procurement around an excuse generator.', features: ['SSO via SAML 2.0', 'Audit logs and data residency', 'Role-based access control', 'Named solutions architect'], button: '<button class="button" disabled>There is no sales team</button>' },
+];
 
-function pricingSection() { return `<section class="wrap section" id="pricing">
-<div class="eyebrow">Pricing</div>
-<h2 class="section-title">Pick a tier.</h2>
-<p class="section-intro">One of these is real.</p>
-<div class="pricing">${tiers.map(tier => `<div class="tier${tier.id === 'pro' ? ' featured' : ''}">
-<div class="tier-name">${tier.name}${tier.badge ? `<span class="badge">${tier.badge}</span>` : ''}</div>
-<div class="tier-price">${tier.was ? `<s>${tier.was}</s>` : ''}<b>${tier.price}</b>${tier.unit ? `<span>${tier.unit}</span>` : ''}</div>
-<p class="tier-note">${tier.note}</p>
-<ul>${tier.features.map(feature => `<li>${feature}</li>`).join('')}</ul>
-${tier.cta}
-</div>`).join('')}</div>
-<p class="pricing-note">The Free tier is the whole product. Everything to the right of it is a bit — there is no billing, no sales team, and nothing to contact. If you need one of those features, the licence is MIT and the corpus is a folder of text files.</p>
-</section>`; }
-
-function explorerSection() { return `<section class="wrap section" id="modules"><span id="try"></span><span id="wtf"></span>
-<div class="eyebrow">Try it</div>
-<h2 class="section-title">Send a real request.</h2>
-<p class="section-intro">Pick a module, click any category to load it into the box, then run it. Edit the path by hand if you would rather type, and add a seed when you want the same answer twice.</p>
-<div class="explorer">${docs.map(({ id }, index) => `<input class="tabin" type="radio" name="mod" id="t-${id}" data-run="${docs[index].run}"${index === 0 ? ' checked' : ''}>`).join('')}
-<div class="rail" role="tablist">${docs.map(({ id, hint }) => `<label for="t-${id}"><span>${id}</span><small>${hint}</small></label>`).join('')}</div>
-<div class="panes">${docs.map(doc => `<div class="panel" id="p-${doc.id}">
-<p class="tagline">${doc.tagline}</p>
-${block('Routes', `<dl class="mini">${rows(doc.routes)}</dl>`)}
-${block('Parameters', doc.params.length ? `<dl class="mini">${rows(doc.params)}</dl>` : '')}
-${block('Response fields', `<dl class="mini">${rows(doc.fields)}</dl>`)}
-${doc.groups.map(([heading, html]) => `<div class="pblock wide"><h4>${heading}</h4><div class="chips">${html}</div></div>`).join('')}
-</div>`).join('')}</div>
-<form class="runner" id="runner">
-<span class="verb">GET</span>
-<input id="path" aria-label="Request path" spellcheck="false" value="/wtf/http/502">
-<input id="seed" aria-label="Seed" maxlength="128" placeholder="seed (optional)">
-<select id="format" aria-label="Response format"><option value="json">JSON</option><option value="text">Text</option><option value="html">HTML</option></select>
-<button type="submit">Run</button>
+export function homePage(path: string, data: unknown): string {
+  const line = headline(data);
+  const json = JSON.stringify(data, null, 2);
+  return `${head(TITLE, `<meta name="description" content="${DESCRIPTION}">
+<link rel="canonical" href="${ORIGIN}/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="${ORIGIN}/">
+<meta property="og:title" content="${TITLE}">
+<meta property="og:description" content="${DESCRIPTION}">
+<meta property="og:image" content="${ORIGIN}/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/app.js" defer></script>
+`)}
+<body>
+<div class="stage" id="top" data-module="${path.split(/[/?]/)[1]}">
+${siteHeader}
+<main>
+<h1>What The Fuck as a Service. <span>A tiny API for the sentence you were about to write by hand.</span></h1>
+<nav class="picker" aria-label="Pick a module">${modules.map(id => `<a data-run="${exampleRoutes[id]}" data-pick="${id}" href="${exampleRoutes[id]}"${path === exampleRoutes[id] ? ' aria-current="true"' : ''}>${id}</a>`).join('')}</nav>
+<p class="answer" id="answer" data-size="${size(line)}" aria-live="polite">${escapeHtml(line)}</p>
+<form id="runner">
+<label class="path"><span>GET</span><input id="path" aria-label="Request path" value="${escapeHtml(path)}" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+<label class="seed"><span>seed</span><input id="seed" maxlength="128" placeholder="random" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
+<button class="button" id="run">Another one</button>
 </form>
-<div class="runout">
-<div class="response-meta"><span id="status">Ready when you are.</span><button class="copy" id="copy-curl" type="button">copy curl</button></div>
-<pre id="result" aria-live="polite">Your response lands here.
-
-Try a seed to get the same answer twice, switch the format to see it as plain text, or point the path at something that does not exist — the 404 lists everything that does.</pre>
+</main>
 </div>
-</div>
-</section>`; }
 
-export function website(hero: { path:string; body:string }) { return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f7f4ec"><link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🤯</text></svg>"><title>WTFaaS — What The Fuck as a Service</title><meta name="description" content="Tiny answers for errors, excuses, decisions, status updates, blame, ETAs, reasons, acknowledgments, and placeholder data."><link rel="canonical" href="https://wtfaas.dev/"><meta property="og:title" content="WTFaaS — What The Fuck as a Service"><meta property="og:description" content="Tiny answers for life's and software's tiny WTF moments."><style>:root{--bg:#f7f4ec;--surface:#fffdf8;--ink:#1d1d1b;--muted:#66645f;--line:#d8d3c8;--accent:#e94f37;--accent-ink:#fffaf2;--code:#20201d;--code-ink:#f4f0e7;--radius:6px;--url-bg:#ebe7dd;--hover-bg:#efebe1;color-scheme:light;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.wrap{width:min(1160px,calc(100% - 32px));margin:auto}.site-head{border-bottom:1px solid var(--line);padding:15px 0}.head-inner{display:flex;justify-content:space-between;align-items:center;gap:20px}.wordmark{font-size:25px;font-weight:850;letter-spacing:-1.5px;text-decoration:none;color:var(--ink)}.wordmark small{font:12px var(--mono);letter-spacing:0;color:var(--accent);margin-left:3px}.nav{display:flex;align-items:center;gap:17px;font:13px var(--mono)}a{color:inherit;text-underline-offset:3px}.nav a{text-decoration:none}.nav a:hover{text-decoration:underline}.theme{border:1px solid var(--line);border-radius:4px;background:transparent;color:var(--ink);font:13px var(--mono);padding:5px 8px;cursor:pointer}.eyebrow{font:12px var(--mono);font-weight:700;color:var(--accent);letter-spacing:.08em;text-transform:uppercase}.hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(320px,.9fr);gap:52px;padding:68px 0 58px;border-bottom:1px solid var(--line)}h1{margin:7px 0 14px;font-size:clamp(52px,7vw,76px);line-height:.94;letter-spacing:-.075em}h1 sup{font:14px var(--mono);letter-spacing:0;color:var(--accent);vertical-align:top}.lede{max-width:650px;margin:0;font-size:clamp(19px,2.2vw,25px);line-height:1.35;letter-spacing:-.025em}.actions{display:flex;gap:10px;margin-top:25px}.button{display:inline-block;border:1px solid var(--ink);border-radius:var(--radius);padding:8px 11px;text-decoration:none;font:13px var(--mono);font-weight:700;cursor:pointer}.button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}.terminal{align-self:end;background:var(--code);color:var(--code-ink);border:1px solid #3b3a35;border-radius:var(--radius);overflow:hidden;box-shadow:5px 5px 0 var(--line)}.term-top{display:flex;justify-content:space-between;align-items:center;padding:8px 11px;border-bottom:1px solid #3b3a35;color:#aaa69d;font:11px var(--mono)}.copy{border:0;background:transparent;color:inherit;text-decoration:underline;font:11px var(--mono);cursor:pointer}.terminal pre{margin:0;padding:15px;white-space:pre-wrap;max-height:min(60vh,600px);overflow:auto;font:13px/1.6 var(--mono)}.prompt{color:#f4af4a}.output{color:#b8d690}.section{padding:52px 0;border-bottom:1px solid var(--line)}.section-title{font-size:clamp(29px,4vw,40px);line-height:1;letter-spacing:-.05em;margin:5px 0 0}.section-title + .calls,.section-title + .details{margin-top:24px}.section-intro{max-width:650px;margin:10px 0 24px;color:var(--muted)}.playground{display:grid;grid-template-columns:320px minmax(0,1fr);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}.controls{padding:22px;border-right:1px solid var(--line)}label{display:block;margin:0 0 5px;font:11px var(--mono);font-weight:700;text-transform:uppercase;letter-spacing:.06em}select,input{width:100%;padding:9px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);font:14px var(--mono)}.field{margin-bottom:14px}.run{width:100%;border:0;border-radius:4px;padding:10px;background:var(--accent);color:var(--accent-ink);font:700 13px var(--mono);cursor:pointer}.response{min-width:0;padding:20px}.response-meta{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font:12px var(--mono)}.url{margin:12px 0;background:var(--url-bg);padding:8px;overflow:auto;white-space:nowrap;font:12px var(--mono)}.response pre{min-height:185px;margin:0;white-space:pre-wrap;overflow:auto;font:13px/1.55 var(--mono)}.directory{border-top:1px solid var(--line)}.module{display:grid;grid-template-columns:120px minmax(180px,1fr) 200px 36px;gap:14px;align-items:center;border-bottom:1px solid var(--line);padding:13px 6px;text-decoration:none}.module:hover{background:var(--hover-bg)}.module-name{font:700 17px var(--mono)}.module-desc{color:var(--muted);font-size:15px}.module code{font:12px var(--mono);color:var(--accent)}.arrow{color:var(--accent);font-size:22px;text-align:right}.calls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.call{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);background:var(--surface);padding:10px 11px;min-width:0}.call code{overflow:auto;white-space:nowrap;font:12px var(--mono)}.note-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:55px}.why{font-size:clamp(23px,3vw,32px);line-height:1.25;letter-spacing:-.035em;margin:0}.steps{counter-reset:step;list-style:none;padding:0;margin:0}.steps li{position:relative;padding:0 0 18px 42px}.steps li:before{counter-increment:step;content:"0" counter(step);position:absolute;left:0;top:1px;color:var(--accent);font:700 14px var(--mono)}.steps strong{display:block;font:700 16px var(--mono)}.steps p{margin:2px 0;color:var(--muted);font-size:15px}.details{background:var(--code);color:var(--code-ink);padding:20px;border-radius:var(--radius);overflow:auto;font:13px/1.65 var(--mono)}.details .dim{color:#aaa69d}.footer{display:flex;justify-content:space-between;gap:20px;padding:25px 0 34px;color:var(--muted);font-size:14px}.footer-links{display:flex;gap:14px;font:12px var(--mono)}.explorer{position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);margin-top:26px}.tabin{position:absolute;width:1px;height:1px;opacity:0}.rail{border-right:1px solid var(--line);padding:10px}.rail label{display:flex;flex-direction:column;gap:1px;border:1px solid transparent;border-radius:4px;padding:6px 9px;cursor:pointer;font:700 14px var(--mono)}.rail label:hover{background:var(--hover-bg)}.rail label small{font:11px var(--mono);font-weight:400;color:var(--muted)}.panes{min-width:0;padding:22px}.panel{display:none;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 30px;align-content:start}.tagline{grid-column:1/-1;max-width:760px;margin:0 0 6px;font-size:17px;line-height:1.4}.pblock{margin-top:18px;min-width:0}.pblock.wide{grid-column:1/-1}.pblock h4{margin:0 0 8px;font:700 11px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}.mini{margin:0;border-top:1px solid var(--line)}.mini dt{padding:8px 0 0;font:700 12px var(--mono);word-break:break-word}.mini dd{margin:0;padding:1px 0 8px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px;line-height:1.45}.chips{display:flex;flex-wrap:wrap;gap:7px}.chip{border:1px solid var(--line);border-radius:99px;background:var(--bg);padding:5px 11px;font:12px var(--mono);text-decoration:none;white-space:nowrap}.chip:hover{background:var(--hover-bg);border-color:var(--accent)}.chip b{color:var(--accent)}.chip small{color:var(--muted);margin-left:6px;font-size:11px}.runner{grid-column:1/-1;display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:12px 14px;background:var(--url-bg)}.runner .verb{font:700 12px var(--mono);color:var(--accent)}.runner input,.runner select{width:auto;padding:8px}#path{flex:1 1 auto;min-width:0}#seed{flex:0 1 170px}#format{flex:0 0 auto}.runner button{border:0;border-radius:4px;padding:9px 16px;background:var(--accent);color:var(--accent-ink);font:700 13px var(--mono);cursor:pointer}.runout{grid-column:1/-1;border-top:1px solid var(--line);padding:14px}.runout pre{max-height:230px;margin:10px 0 0;white-space:pre-wrap;overflow:auto;font:13px/1.55 var(--mono)}.runout .dim{color:var(--accent)}.mini code,.tagline code,.section-intro code{font:12px var(--mono);color:var(--accent)}.pricing{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:26px}.tier{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:22px}.tier.featured{border-color:var(--accent);box-shadow:5px 5px 0 var(--line)}.tier-name{font:700 12px var(--mono);text-transform:uppercase;letter-spacing:.08em}.badge{margin-left:8px;border:1px solid var(--accent);border-radius:99px;padding:2px 7px;color:var(--accent);font:700 10px var(--mono);letter-spacing:.06em}.tier-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;margin:14px 0 0}.tier-price b{font-size:clamp(28px,3vw,38px);line-height:1;letter-spacing:-.05em}.tier-price s{color:var(--muted);font:15px var(--mono)}.tier-price span{color:var(--muted);font:12px var(--mono)}.tier-note{margin:10px 0 18px;color:var(--muted);font-size:14px}.tier ul{flex:1;list-style:none;margin:0 0 20px;padding:0;border-top:1px solid var(--line)}.tier li{position:relative;padding:7px 0 7px 19px;border-bottom:1px solid var(--line);font-size:14px;line-height:1.4}.tier li:before{content:"→";position:absolute;left:0;top:7px;color:var(--accent);font:12px var(--mono)}.tier li code{font:12px var(--mono);color:var(--accent)}.tier .button{text-align:center}.tier button[disabled]{width:100%;border:1px dashed var(--line);border-radius:var(--radius);background:transparent;padding:9px 11px;color:var(--muted);font:700 13px var(--mono);cursor:not-allowed}.pricing-note{max-width:820px;margin:18px 0 0;color:var(--muted);font-size:14px}${tabCss}:focus-visible{outline:3px solid #f4af4a;outline-offset:3px}@media(max-width:720px){.wrap{width:min(100% - 24px,1160px)}.nav a:not(:last-of-type){display:none}.hero,.note-grid,.playground{grid-template-columns:1fr}.hero{gap:30px;padding:42px 0}.controls{border-right:0;border-bottom:1px solid var(--line)}.module{grid-template-columns:100px 1fr 25px}.module code{display:none}.pricing{grid-template-columns:1fr}.explorer{grid-template-columns:1fr}.rail{display:flex;gap:6px;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}.rail label{flex:0 0 auto}.rail label small{display:none}.panel{grid-template-columns:1fr}.panes{padding:16px}.runner{flex-wrap:wrap}#seed{flex:1 1 120px}.footer{display:block}.footer-links{margin-top:10px}.section{padding:38px 0}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}@media(prefers-color-scheme:dark){:root:not([data-theme]){--bg:#171715;--surface:#1f1f1c;--ink:#f5f1e8;--muted:#a7a39a;--line:#383731;--accent:#ef644e;--code:#10100f;--code-ink:#f5f1e8;--url-bg:#292925;--hover-bg:#282824;color-scheme:dark}}:root[data-theme="dark"]{--bg:#171715;--surface:#1f1f1c;--ink:#f5f1e8;--muted:#a7a39a;--line:#383731;--accent:#ef644e;--code:#10100f;--code-ink:#f5f1e8;--url-bg:#292925;--hover-bg:#282824;color-scheme:dark}</style></head><body><header class="site-head"><div class="wrap head-inner"><a class="wordmark" href="/">WTFaaS<small>.dev</small></a><nav class="nav" aria-label="Main navigation"><a href="#modules">Modules</a><a href="#modules">Try it</a><a href="#pricing">Pricing</a><a href="https://github.com/wfinken/wtfaas">GitHub</a><a href="/openapi.json">OpenAPI</a><button class="theme" id="theme" aria-label="Toggle color theme">◐ theme</button></nav></div></header><main><section class="wrap hero"><div><div class="eyebrow">A small HTTP API for small emergencies</div><h1>WTFaaS<sup>*</sup></h1><p class="lede"><strong>What The Fuck as a Service.</strong><br>Tiny answers for life's and software's tiny WTF moments.</p><div class="actions"><a class="button primary" href="#modules">Explore the modules</a><a class="button" href="https://github.com/wfinken/wtfaas">View on GitHub</a></div></div><div class="terminal"><div class="term-top"><span>a random endpoint, right now</span><button class="copy" data-copy="curl https://wtfaas.dev${hero.path}">copy</button></div><pre><span class="prompt">$</span> curl https://wtfaas.dev${hero.path}<br><br>${hero.body}</pre></div></section>${explorerSection()}<section class="wrap section note-grid"><div><div class="eyebrow">Why this exists</div><p class="why">Most apps eventually need a sentence.<br><br>A status message. An acknowledgment. A placeholder. A reason. A tiny explanation.<br><br>WTFaaS is a pile of those tiny things, wrapped in a clean HTTP API.</p></div><ol class="steps"><li><strong>No AI required</strong><p>Curated corpora and small deterministic algorithms. Fast, cheap, and unsurprising.</p></li><li><strong>Edge-hosted</strong><p>It runs on Cloudflare Workers. Most requests should mostly be network latency.</p></li><li><strong>Deterministic when needed</strong><p>Add <code>?seed=demo</code> for tests, screenshots, fixtures, and repeatable bot behavior.</p></li></ol></section>${pricingSection()}<section class="wrap section"><div class="eyebrow">Developer details</div><h2 class="section-title">Boring protocol. Useful payloads.</h2><div class="details"><span class="dim"># routes</span><br>GET /wtf/http/:code       GET /wtf/error/:code<br>GET /wtf/acronym/:term    GET /wtf/:term<br>GET /excuse/:category     GET /status/:category<br>GET /decide?choices=a,b,c GET /ack/:category<br>GET /blame/:category      GET /reason/:category<br>GET /eta/:category?estimate=2d<br>GET /placeholder/:category/:kind<br><br><span class="dim"># the rest of it</span><br>GET /random               GET /modules<br>GET /health               GET /openapi.json<br><br><span class="dim"># formats</span><br>Accept: application/json  Accept: text/plain  Accept: text/html<br><br><span class="dim"># reproducibility</span><br>?seed=demo</div></section></main><footer class="wrap footer"><span>Built because hardcoding “Received, thanks” one more time felt unreasonable.</span><span class="footer-links"><a href="https://github.com/wfinken/wtfaas">GitHub</a><a href="/modules">API docs</a><a href="/openapi.json">OpenAPI</a><a href="/health">Health</a><a href="https://github.com/wfinken/wtfaas/blob/main/LICENSE">MIT</a></span></footer><script>(()=>{const q=s=>document.querySelector(s),path=q('#path'),seed=q('#seed'),format=q('#format'),result=q('#result'),status=q('#status');let current='/wtf/http/502?format=json';
-const copy=async(text,button)=>{try{await navigator.clipboard.writeText(text);const old=button.textContent;button.textContent='copied';setTimeout(()=>button.textContent=old,1100)}catch{}};
-document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',()=>copy(b.dataset.copy,b)));
-q('#copy-curl').addEventListener('click',e=>copy("curl 'https://wtfaas.dev"+current+"'",e.currentTarget));
-const pretty=text=>{try{return JSON.stringify(JSON.parse(text),null,2)}catch{return text}};
-const run=async()=>{const raw=path.value.trim().replace(/\\s+/g,'');
-// Leading slashes are collapsed so the runner can only ever call this origin.
-const [route,query='']=('/'+raw.replace(/^\\/+/,'')).split('?');const params=new URLSearchParams(query);params.set('format',format.value);
-const trimmed=seed.value.trim();if(trimmed)params.set('seed',trimmed);else params.delete('seed');
-const full=route+'?'+params;current=full;status.textContent='GET '+full+' \u00b7 loading\u2026';result.textContent='';
-try{const res=await fetch(full,{headers:{Accept:format.value==='text'?'text/plain':format.value==='html'?'text/html':'application/json'}});const text=await res.text();
-status.textContent='GET '+full+' \u00b7 '+res.status+' '+res.statusText;result.textContent=format.value==='json'?pretty(text):text}
-catch{status.textContent='GET '+full+' \u00b7 network error';result.textContent='The request did not make it back. Check your connection and try again.'}};
-q('#runner').addEventListener('submit',e=>{e.preventDefault();run()});
-// Every documented category is a real link; with scripting on it runs here instead of navigating away.
-document.addEventListener('click',e=>{const link=e.target.closest('.chip');if(!link||e.metaKey||e.ctrlKey||e.shiftKey)return;e.preventDefault();path.value=link.getAttribute('href').replace(/[?&]format=json$/,'');run();q('#runner').scrollIntoView({block:'nearest'})});
-document.querySelectorAll('.tabin').forEach(input=>input.addEventListener('change',()=>{path.value=input.dataset.run;run()}));
-const key='wtfaas-theme',system=window.matchMedia('(prefers-color-scheme: dark)'),button=q('#theme');let selected=null;try{const saved=localStorage.getItem(key);if(saved==='light'||saved==='dark')selected=saved}catch{}const apply=t=>{document.documentElement.dataset.theme=t;button.textContent=t==='dark'?'\u2600 light':'\u25d0 dark';button.setAttribute('aria-label','Switch to '+(t==='dark'?'light':'dark')+' theme')};apply(selected||(system.matches?'dark':'light'));system.addEventListener('change',e=>{if(!selected)apply(e.matches?'dark':'light')});button.addEventListener('click',()=>{selected=document.documentElement.dataset.theme==='dark'?'light':'dark';apply(selected);try{localStorage.setItem(key,selected)}catch{}})})();</script></body></html>`; }
+<section class="response" aria-label="Full response">
+<div class="command"><code id="curl">curl ${escapeHtml(`'${ORIGIN}${path}'`)}</code><button type="button" id="copy">Copy</button></div>
+<pre id="json" tabindex="0">${escapeHtml(json)}</pre>
+</section>
+
+<section class="band" id="modules">
+<h2>Nine modules</h2>
+<p class="intro">${categoryCount} categories with at least 20 replies each. Pick any of them to run it.</p>
+${modules.map(moduleRow).join('\n')}
+</section>
+
+<section class="band" id="use">
+<h2>Use it anywhere you can send a request</h2>
+<div class="columns">
+<div><h3>Just the sentence</h3><p>Ask for plain text and drop it into a script, a bot, or a commit message.</p><pre tabindex="0">curl '${ORIGIN}/excuse/deploy?format=text'</pre></div>
+<div><h3>The same answer twice</h3><p>Add a seed for tests and screenshots. Any text works.</p><pre tabindex="0">curl '${ORIGIN}/blame/outage?seed=demo'</pre></div>
+<div><h3>From a web page</h3><p>Any site can call it. There is no key to hide.</p><pre tabindex="0">const url = '${ORIGIN}/ack/done';
+const res = await fetch(url);
+const { message } = await res.json();</pre></div>
+</div>
+<p>Nothing here is generated by AI. Every reply is a line in a text file, and you can <a href="${REPO}/tree/main/categories">add your own</a>. For tooling, there is a <a href="/modules?format=json">JSON catalogue</a> and an <a href="/openapi.json?format=json">OpenAPI schema</a>.</p>
+</section>
+
+<section class="band" id="pricing">
+<h2>Pricing</h2>
+<p class="intro">One of these is real.</p>
+<div class="columns">${tiers.map(({ name, price, note, features, button }) => `<div class="tier"><h3>${name}</h3><p class="price">${price}</p><p>${note}</p><ul>${features.map(feature => `<li>${feature}</li>`).join('')}</ul>${button}</div>`).join('')}</div>
+</section>
+
+<footer><span>Built because typing “Received, thanks” one more time felt unreasonable.</span><span><a href="${REPO}">GitHub</a> <a href="${REPO}/blob/main/LICENSE">MIT license</a></span></footer>
+</body>
+</html>`;
+}
+
+/** What a browser sees when it opens an API path directly. */
+export function answerPage(url: URL, data: unknown): string {
+  const failed = data instanceof ApiError;
+  const line = failed ? data.message : headline(data);
+  const path = url.pathname + url.search;
+  const jsonUrl = new URL(url);
+  jsonUrl.searchParams.set('format', 'json');
+  // The URL API leaves apostrophes alone in paths, so everything is escaped before it reaches an attribute.
+  const jsonPath = escapeHtml(jsonUrl.pathname + jsonUrl.search);
+  const again = !failed && line && !url.searchParams.has('seed');
+
+  return `${head(line ? `${line} | WTFaaS` : `${url.pathname} | WTFaaS`, '<meta name="robots" content="noindex">\n')}
+<body>
+<div class="stage page" data-module="${failed ? 'error' : escapeHtml(url.pathname.split('/')[1])}">
+${siteHeader}
+<main>
+<p class="source">${failed ? `${data.status} for ` : 'GET '}${escapeHtml(path)}</p>
+${line ? `<h1 class="answer" data-size="${size(line)}">${escapeHtml(line)}</h1>` : `<pre tabindex="0">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`}
+${failed && data.suggestions.length ? `<p>These work: ${escapeHtml(data.suggestions.join(', '))}</p>` : ''}
+<p class="actions">${again ? `<a class="button" href="${escapeHtml(path)}">Another one</a>` : ''}<a class="button quiet" href="${jsonPath}">See the JSON</a></p>
+</main>
+</div>
+</body>
+</html>`;
+}

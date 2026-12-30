@@ -2,10 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "wtfaas",
   "main": "src/index.ts",
-  "compatibility_date": "2026-09-04",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_date": "2026-12-15",
+  // Stylesheet, script, font, and images. Any path not in public/ goes to the Worker.
+  "assets": { "directory": "public" },
   "observability": { "enabled": true, "head_sampling_rate": 1 },
-  "vars": { "RATE_LIMIT": "100", "PUBLIC_ORIGIN": "https://wtfaas.dev" },
+  // Requests per hour per IP. Only enforced once a RATE_LIMIT_KV binding is added.
+  "vars": { "RATE_LIMIT": "100" },
   "d1_databases": [
     {
       "binding": "DB",
