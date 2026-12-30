@@ -1,5 +1,6 @@
 // The two HTML pages. Their stylesheet, script, and font are plain files in public/.
 import { replyCount, categoryCount } from './api';
+import { cardColor } from './card';
 import { ORIGIN, modules, exampleRoutes } from './catalog';
 import { docs, type Link } from './docs';
 import { ApiError } from './errors';
@@ -35,6 +36,24 @@ const head = (title: string, extra = '') => `<!doctype html>
 <link rel="stylesheet" href="/style.css">
 ${extra}</head>`;
 
+/** Tags that chat apps and social sites read to build a link preview. */
+function previewTags(title: string, line: string, path: string, seed: string): string {
+  const card = new URL(`/card${path}`, ORIGIN);
+  card.searchParams.delete('format');
+  card.searchParams.set('seed', seed);
+  const image = line ? card.href : `${ORIGIN}/og.jpg`;
+  return `<meta name="theme-color" content="${cardColor(seed)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="WTFaaS">
+<meta property="og:title" content="${escapeHtml(title)}">
+<meta property="og:image" content="${escapeHtml(image)}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${escapeHtml(line || TITLE)}">
+<meta name="twitter:card" content="summary_large_image">
+`;
+}
+
 const siteHeader = `<header>
 <a class="wordmark" href="/">WTFaaS</a>
 <nav aria-label="Site"><a href="/#modules">Modules</a><a href="/#use">Use it</a><a href="/#pricing">Pricing</a><a href="${REPO}">GitHub</a></nav>
@@ -58,20 +77,14 @@ const tiers = [
   { name: 'Enterprise', price: 'Contact sales', note: 'For teams that need procurement around an excuse generator.', features: ['SSO via SAML 2.0', 'Audit logs and data residency', 'Role-based access control', 'Named solutions architect'], button: '<button class="button" disabled>There is no sales team</button>' },
 ];
 
-export function homePage(path: string, data: unknown): string {
+export function homePage(path: string, data: unknown, cardSeed: string): string {
   const line = headline(data);
   const json = JSON.stringify(data, null, 2);
   return `${head(TITLE, `<meta name="description" content="${DESCRIPTION}">
 <link rel="canonical" href="${ORIGIN}/">
-<meta property="og:type" content="website">
 <meta property="og:url" content="${ORIGIN}/">
-<meta property="og:title" content="${TITLE}">
 <meta property="og:description" content="${DESCRIPTION}">
-<meta property="og:image" content="${ORIGIN}/og.jpg">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta name="twitter:card" content="summary_large_image">
-<script src="/app.js" defer></script>
+${previewTags(TITLE, 'An answer from WTFaaS on a coloured card.', path, cardSeed)}<script src="/app.js" defer></script>
 `)}
 <body>
 <div class="stage" id="top" data-module="${path.split(/[/?]/)[1]}">
@@ -123,7 +136,7 @@ const { message } = await res.json();</pre></div>
 }
 
 /** What a browser sees when it opens an API path directly. */
-export function answerPage(url: URL, data: unknown): string {
+export function answerPage(url: URL, data: unknown, cardSeed: string): string {
   const failed = data instanceof ApiError;
   const line = failed ? data.message : headline(data);
   const path = url.pathname + url.search;
@@ -133,7 +146,8 @@ export function answerPage(url: URL, data: unknown): string {
   const jsonPath = escapeHtml(jsonUrl.pathname + jsonUrl.search);
   const again = !failed && line && !url.searchParams.has('seed');
 
-  return `${head(line ? `${line} | WTFaaS` : `${url.pathname} | WTFaaS`, '<meta name="robots" content="noindex">\n')}
+  return `${head(line ? `${line} | WTFaaS` : `${url.pathname} | WTFaaS`, `<meta name="robots" content="noindex">
+${failed ? '' : previewTags(`GET ${url.pathname}`, line, path, cardSeed)}`)}
 <body>
 <div class="stage page" data-module="${failed ? 'error' : escapeHtml(url.pathname.split('/')[1])}">
 ${siteHeader}
