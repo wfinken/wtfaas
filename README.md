@@ -34,6 +34,10 @@ Also: `/random` for a surprise, `/modules` for every category, `/openapi.json` f
 
 Get a category wrong and the 404 lists the ones that work.
 
+## Link previews
+
+Paste any link into Discord, Slack, or a social site and it shows a card with a real answer on a random colour. Add a seed to keep the same answer and colour every time. The image itself is at `/card` plus the path, such as [`/card/wtf/http/502`](https://wtfaas.dev/card/wtf/http/502).
+
 ## Options
 
 Add these to any request:
@@ -84,13 +88,14 @@ public/           the site's stylesheet, script, font, and images
 src/index.ts      the Worker: methods, rate limit, response formats
 src/api.ts        the routes
 src/website.ts    the homepage, and the page for a single answer
+src/card.ts       draws the link preview images
 src/docs.ts       what the homepage says about each module
 src/wtf-data.ts   facts about HTTP statuses, errors, and acronyms
 src/openapi.ts    the OpenAPI document
-src/generated/    built from categories/, never edited by hand
+src/generated/    built by scripts/, never edited by hand
 docs/             the original product specs, kept for history
 ```
 
 ## License
 
-[MIT](LICENSE). The site's font, Instrument Sans, uses the [SIL Open Font License](public/fonts/LICENSE.txt).
+[MIT](LICENSE). The fonts, [Instrument Sans](public/fonts/LICENSE.txt) and [JetBrains Mono](public/fonts/LICENSE-jetbrains-mono.txt), use the SIL Open Font License.

@@ -76,7 +76,7 @@ describe('HTTP behaviour', () => {
     expect(await cache('/ack/done?seed=x')).toContain('max-age=86400');
     expect(await cache('/ack/done')).toBe('no-store');
     expect(await cache('/ack/nope?seed=x')).toBe('no-store');
-    expect((await get('/ack/done?seed=x')).headers.get('vary')).toBe('Accept');
+    expect((await get('/ack/done?seed=x')).headers.get('vary')).toBe('Accept, User-Agent');
   });
   it('rejects writes and answers preflight', async () => {
     expect((await get('/health', { method: 'POST' })).status).toBe(405);
@@ -111,7 +111,7 @@ describe('OpenAPI', () => {
 });
 
 describe('pages', () => {
-  const page = homePage('/ack/received', { module: 'ack', message: '<b>hi</b>' });
+  const page = homePage('/ack/received', { module: 'ack', message: '<b>hi</b>' }, 'x');
 
   it('opens the homepage on a real answer that varies', async () => {
     const paths = new Set<string>();
@@ -142,5 +142,37 @@ describe('pages', () => {
     expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(await response.text()).toContain('href="/wtf/http/404?format=json"');
     expect((await get('/ack/nope', HTML)).status).toBe(404);
+  });
+});
+
+describe('link previews', () => {
+  const DISCORD = { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' } };
+  const tag = (page: string, name: string) => new RegExp(`"${name}" content="([^"]*)"`).exec(page)?.[1].replaceAll('&#38;', '&').replaceAll('&#39;', "'");
+
+  it.each(['/', '/wtf/http/404', '/decide?choices=ship,wait', '/ack/done?seed=mine', '/placeholder/ecommerce?count=2'])('gives Discord a card for %s', async path => {
+    const page = await (await get(path, DISCORD)).text();
+    const image = new URL(tag(page, 'og:image')!);
+    expect(image.pathname).toMatch(/^\/card\//);
+    const card = await get(image.pathname + image.search);
+    expect([card.status, card.headers.get('content-type')]).toEqual([200, 'image/png']);
+    const png = new DataView(await card.arrayBuffer());
+    expect([png.getUint32(0), png.getUint32(16), png.getUint32(20)]).toEqual([0x89504e47, 1200, 630]);
+  });
+  it('puts the same answer on the page and its card', async () => {
+    const page = await (await get('/wtf/http/404', DISCORD)).text();
+    const image = new URL(tag(page, 'og:image')!);
+    const { wtf } = await json(image.pathname.replace('/card', '') + image.search);
+    expect(tag(page, 'og:image:alt')).toBe(wtf);
+    expect(page).toContain('Another one');
+  });
+  it('varies the colour', async () => {
+    const colors = new Set<string>();
+    for (let i = 0; i < 40; i++) colors.add(tag(await (await get('/ack/done', DISCORD)).text(), 'theme-color')!);
+    expect(colors.size).toBeGreaterThan(4);
+  });
+  it('still gives scripts JSON, and has no card without an answer', async () => {
+    expect((await get('/ack/done', { headers: { 'User-Agent': 'curl/8' } })).headers.get('content-type')).toContain('json');
+    expect((await get('/card/nope')).status).toBe(404);
+    expect((await get('/card/modules')).status).toBe(404);
   });
 });
